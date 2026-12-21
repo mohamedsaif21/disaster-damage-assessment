@@ -35,6 +35,9 @@ outputs/change_aware_failure_analysis/
 # Generated corrected severity-metric outputs (Step 9.4)
 outputs/hierarchical_analysis_corrected/
 
+# Generated Step 9.5 experiment artifacts (smoke/full runs)
+outputs/experiments_step95/
+
 # Node
 node_modules/
 .next/

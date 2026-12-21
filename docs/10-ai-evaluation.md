@@ -51,3 +51,17 @@ Source: `outputs/change_aware_test_evaluation/` (Step 9.2, split=test, 281 sampl
 - Report per-class metrics, confusion matrices, and pixel totals.
 - Separate conditional analyses from global metrics.
 - Any new model claim requires dataset/split/checkpoint provenance.
+
+## Step 9.5.2 experiment runner (verified, not a baseline)
+- **Runner:** `ai/experiment_runner.py` (separate from `ai/train_change_aware.py`; default training script unchanged).
+- **Reproducibility controls:** Python/NumPy/PyTorch seeding (`random`/`numpy`/`torch` + CUDA seeds), optional deterministic mode (`use_deterministic_algorithms`, cudnn deterministic/benchmark off, `CUBLAS_WORKSPACE_CONFIG`), DataLoader generator + worker init seeding, pinned config JSON, split CSV SHA-256, command/git SHA/dirty status, package versions, run manifest, production-checkpoint SHA-256 recorded.
+- **Safety controls:** train/val only (`--split` choices `val` only); output dir must be new unless `--overwrite`; checkpoints save only inside run dir (`--save-checkpoint`); no production checkpoint write path; test split not loaded.
+- **Metrics logged (per epoch):** global 5-class confusion matrix (`rows=actual_ground_truth, cols=predicted`), per-class precision/recall/F1/IoU/support/TP/FP/FN, pixel accuracy, train/val loss, macro IoU (all 0-4 / foreground 1-4 / damage 2-4 / minority 2-3), macro recall (damage 2-4 / minority 2-3). Invalid class indices raise `ValueError`.
+- **Selection policy:** metrics logged only; no production checkpoint modified.
+- **Tests (2026-06-10 re-verified):** `python test_experiment_runner_metrics.py` => 5/5 pass; `python test_hierarchical_metrics.py` => 11/11 pass.
+- **Smoke runs (CPU, train/val only, seed 42, deterministic, batch 2, 1 epoch; not E0/full validation):**
+  - `smoke_cpu_micro_20260610` (provenance UTC `2026-12-21T06:26:01Z`, run-id date is naming mismatch): max 2 train/2 val batches, epoch 18.93s, total 19.19s, peak RSS 1,520,291,840 B (~1.52 GB), finite losses (train 1.4394 / val 1.4103), metrics+CMs written.
+  - `smoke_cpu_bounded_20260610_v2` (provenance UTC `2026-12-21T06:37:26Z`): max 20 train/10 val batches, epoch 122.72s, total 123.99s, peak RSS 1,735,467,008 B (~1.74 GB), finite losses (train 1.3636 / val 1.3872), metrics+CMs+run-local checkpoint written. Run-local checkpoint path stayed inside run dir.
+  - `smoke_cpu_bounded_20260610` is an incomplete timed-out attempt (config/provenance only; no summary/metrics) — ignore.
+- **Throughput estimate (bounded smoke, rough):** 20/1120 train batches + 10/140 val batches measured. Linear scaling gives ~5154s/epoch = 85.90 min/epoch = ~7.16 hr for 5 epochs (same machine/config/load assumptions; thermal throttling not modeled). Micro smoke gave ~99.4 min/epoch; bounded run is the better estimate but still rough.
+- **Limitations:** no CUDA/GPU measured; no full E0; partial validation only; no test split used; run-id dates do not match UTC timestamps (provenance authoritative); `ai/requirements.txt` unpinned.
