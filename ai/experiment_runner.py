@@ -245,6 +245,7 @@ def evaluate(model, loader, device, class_weights, max_batches=None, num_classes
     total_loss = 0.0
     total_batches = 0
     total_samples = 0
+    start = time.perf_counter()
     with torch.no_grad():
         for batch_index, (images, targets) in enumerate(loader):
             if max_batches is not None and batch_index >= max_batches:
@@ -262,6 +263,7 @@ def evaluate(model, loader, device, class_weights, max_batches=None, num_classes
     metrics["loss"] = (total_loss / total_batches) if total_batches > 0 else None
     metrics["batches_evaluated"] = total_batches
     metrics["samples_evaluated"] = total_samples
+    metrics["seconds"] = time.perf_counter() - start
     return metrics
 
 
@@ -271,6 +273,7 @@ def train_one_epoch(model, loader, optimizer, device, class_weights, max_batches
     total_loss = 0.0
     total_batches = 0
     total_samples = 0
+    start = time.perf_counter()
     for batch_index, (images, targets) in enumerate(loader):
         if max_batches is not None and batch_index >= max_batches:
             break
@@ -290,6 +293,7 @@ def train_one_epoch(model, loader, optimizer, device, class_weights, max_batches
     metrics["loss"] = (total_loss / total_batches) if total_batches > 0 else None
     metrics["batches_evaluated"] = total_batches
     metrics["samples_evaluated"] = total_samples
+    metrics["seconds"] = time.perf_counter() - start
     return metrics
 
 
@@ -427,7 +431,7 @@ def run(argv=None):
         },
         "checkpoint_selection": {
             "production_checkpoint_modified": False,
-            "run_checkpoint_path": os.path.join(run_dir, "best_model_smoke.pth") if args.save_checkpoint else None,
+            "run_checkpoint_path": os.path.join(run_dir, "best_checkpoint.pth") if args.save_checkpoint else None,
             "criteria_logged": [
                 "val_loss",
                 "macro_iou_minority_2_3",
@@ -522,13 +526,15 @@ def run(argv=None):
         if args.save_checkpoint:
             is_best = best is None or (val_metrics["loss"] is not None and val_metrics["loss"] < best["val_loss"])
             if is_best:
+                checkpoint_path = os.path.join(run_dir, "best_checkpoint.pth")
                 best = {
                     "epoch": epoch,
+                    "selection_metric": "val_loss_min",
                     "val_loss": val_metrics["loss"],
                     "macro_iou_minority_2_3": val_metrics["macro_iou_minority_2_3"],
                     "macro_iou_foreground_1_4": val_metrics["macro_iou_foreground_1_4"],
                     "pixel_accuracy": val_metrics["pixel_accuracy"],
-                    "checkpoint_path": os.path.join(run_dir, "best_model_smoke.pth"),
+                    "checkpoint_path": checkpoint_path,
                 }
                 torch.save(
                     {
@@ -538,8 +544,9 @@ def run(argv=None):
                         "train_loss": train_metrics["loss"],
                         "val_loss": val_metrics["loss"],
                         "config": config,
+                        "selection_metric": "val_loss_min",
                     },
-                    os.path.join(run_dir, "best_model_smoke.pth"),
+                    checkpoint_path,
                 )
 
         write_json(os.path.join(run_dir, "history.json"), history)
@@ -585,28 +592,47 @@ def run(argv=None):
         "measured_val_batches": measured_val_batches,
     }
     if final and measured_train_batches > 0 and measured_val_batches > 0:
-        # Use epoch seconds as the measured unit; scale by batch ratio when capped.
         epoch_seconds = final["epoch_seconds"]
-        train_fraction = measured_train_batches / train_batches_total
-        val_fraction = measured_val_batches / val_batches_total
-        # Split epoch time proportionally to measured batch counts as rough estimate.
-        # This is approximate because train/val have different costs.
-        measured_total_batches = measured_train_batches + measured_val_batches
-        train_sec_est = epoch_seconds * (measured_train_batches / measured_total_batches) * (train_batches_total / measured_train_batches)
-        val_sec_est = epoch_seconds * (measured_val_batches / measured_total_batches) * (val_batches_total / measured_val_batches)
-        full_epoch_est = train_sec_est + val_sec_est
-        estimates.update({
-            "measured_epoch_seconds": epoch_seconds,
-            "estimated_full_epoch_seconds": full_epoch_est,
-            "estimated_full_epoch_minutes": full_epoch_est / 60,
-            "estimated_five_epoch_hours": (full_epoch_est * 5) / 3600,
-            "assumptions": [
-                "Linear scaling from capped batches to full split",
-                "Same device/load/config as smoke test",
-                "No early stopping, no data/cache warmup effects modeled",
-                "CPU thermal throttling and background load may change real duration",
-            ],
-        })
+        train_seconds = final["train"].get("seconds")
+        val_seconds = final["val"].get("seconds")
+        if train_seconds is not None and val_seconds is not None and measured_train_batches > 0 and measured_val_batches > 0:
+            train_sec_est = train_seconds * (train_batches_total / measured_train_batches)
+            val_sec_est = val_seconds * (val_batches_total / measured_val_batches)
+            full_epoch_est = train_sec_est + val_sec_est
+            estimates.update({
+                "measured_epoch_seconds": epoch_seconds,
+                "measured_train_seconds": train_seconds,
+                "measured_val_seconds": val_seconds,
+                "estimated_full_train_seconds": train_sec_est,
+                "estimated_full_val_seconds": val_sec_est,
+                "estimated_full_epoch_seconds": full_epoch_est,
+                "estimated_full_epoch_minutes": full_epoch_est / 60,
+                "estimated_five_epoch_hours": (full_epoch_est * 5) / 3600,
+                "assumptions": [
+                    "Linear scaling from capped batches to full split using separate train/val timing",
+                    "Same device/load/config as smoke test",
+                    "No early stopping, no data/cache warmup effects modeled",
+                    "CPU/GPU thermal throttling and background load may change real duration",
+                ],
+            })
+        else:
+            # Backward-compatible fallback when per-phase timings are unavailable.
+            measured_total_batches = measured_train_batches + measured_val_batches
+            train_sec_est = epoch_seconds * (measured_train_batches / measured_total_batches) * (train_batches_total / measured_train_batches)
+            val_sec_est = epoch_seconds * (measured_val_batches / measured_total_batches) * (val_batches_total / measured_val_batches)
+            full_epoch_est = train_sec_est + val_sec_est
+            estimates.update({
+                "measured_epoch_seconds": epoch_seconds,
+                "estimated_full_epoch_seconds": full_epoch_est,
+                "estimated_full_epoch_minutes": full_epoch_est / 60,
+                "estimated_five_epoch_hours": (full_epoch_est * 5) / 3600,
+                "assumptions": [
+                    "Linear scaling from capped batches to full split",
+                    "Same device/load/config as smoke test",
+                    "No early stopping, no data/cache warmup effects modeled",
+                    "CPU/GPU thermal throttling and background load may change real duration",
+                ],
+            })
     summary = {
         "status": "completed" if stop_reason == "completed" else "stopped",
         "stop_reason": stop_reason,

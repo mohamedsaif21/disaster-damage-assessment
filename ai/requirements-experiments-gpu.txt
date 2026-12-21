@@ -1,0 +1,23 @@
+# Step 9.5 GPU experiment dependencies (Colab/Kaggle/Linux)
+# Do NOT blindly pip install on a host without checking its preinstalled torch/CUDA first.
+#
+# Recommended (Colab/Kaggle): prefer the platform's compatible preinstalled torch build.
+# Verify first:
+#   python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
+#   nvidia-smi
+#
+# If torch is already installed and CUDA is available, install only the non-torch deps:
+#   pip install -r requirements-experiments-gpu-nontorch.txt
+#
+# If you must install torch manually, pick the wheel matching the host CUDA driver/runtime.
+# Example (CUDA 12.1 wheels; adjust for actual host):
+# torch==2.5.1+cu121
+# torchvision==0.20.1+cu121
+# --extra-index-url https://download.pytorch.org/whl/cu121
+#
+# Core non-torch deps (same API surface as verified local smoke runs):
+numpy==1.26.4
+pandas==2.1.1
+Pillow==12.3.0
+matplotlib==3.10.9
+psutil==7.2.2

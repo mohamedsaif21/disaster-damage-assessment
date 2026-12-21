@@ -1,0 +1,16 @@
+# Step 9.5 CPU smoke/experiment environment (pinned to verified local versions)
+# Python: 3.10.6 (tags/v3.10.6:9c7b4bd, Aug  1 2022, 21:53:49) [MSC v.1932 64 bit (AMD64)]
+# Platform verified: Windows-10-10.0.26300-SP0
+# Install:
+#   python -m venv .venv
+#   .venv\Scripts\activate   (Windows) | source .venv/bin/activate (Linux)
+#   pip install -r requirements-experiments-cpu.txt
+
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.10.0+cpu
+torchvision==0.25.0+cpu
+numpy==1.26.4
+pandas==2.1.1
+Pillow==12.3.0
+matplotlib==3.10.9
+psutil==7.2.2

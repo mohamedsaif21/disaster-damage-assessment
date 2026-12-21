@@ -1,0 +1,6 @@
+# Install only when the platform already provides a compatible CUDA-enabled torch/torchvision.
+numpy==1.26.4
+pandas==2.1.1
+Pillow==12.3.0
+matplotlib==3.10.9
+psutil==7.2.2
