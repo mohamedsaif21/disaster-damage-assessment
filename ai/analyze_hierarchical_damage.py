@@ -1,3 +1,4 @@
+import argparse
 import os
 import numpy as np
 import pandas as pd
@@ -24,8 +25,12 @@ CHECKPOINT_PATH = (
     r"ai\checkpoints\best_model_change_aware.pth"
 )
 
-OUTPUT_DIR = (
-    r"outputs\hierarchical_analysis"
+# Corrected outputs are written to a new, clearly named directory.
+# The original r"outputs\hierarchical_analysis" directory (which
+# contains the corrupted severity metrics) is intentionally left
+# untouched. Override with --output-dir.
+DEFAULT_OUTPUT_DIR = (
+    r"outputs\hierarchical_analysis_corrected"
 )
 
 IMAGE_SIZE = 256
@@ -87,11 +92,32 @@ DAMAGE_MAP = {
 
 
 # LEVEL 3
-# Damage severity:
+# Damage severity.
 #
-# 2 = Minor
-# 3 = Major
-# 4 = Destroyed
+# Ground-truth severity is evaluated only on pixels whose
+# ground truth is a damage class.
+#
+# Original -> severity space:
+# 2 -> 0 (Minor)
+# 3 -> 1 (Major)
+# 4 -> 2 (Destroyed)
+#
+# Background (0) and No Damage (1) predictions are NOT valid
+# severity labels. They are collected into a dedicated
+# "Missed Damage" category (3) so they are never counted as a
+# real severity class. This also prevents negative indices,
+# which would wrap around during confusion-matrix indexing.
+
+SEVERITY_MISSED_ID = 3
+
+SEVERITY_NUM_CLASSES = 4
+
+SEVERITY_CLASS_NAMES = [
+    "Minor",
+    "Major",
+    "Destroyed",
+    "Missed Damage"
+]
 
 
 # ============================================================
@@ -103,6 +129,34 @@ def calculate_metrics(
     predictions,
     num_classes
 ):
+
+    targets = np.asarray(targets)
+    predictions = np.asarray(predictions)
+
+    # Guard against indices outside [0, num_classes). Negative
+    # predictions are not valid labels: numpy would wrap them
+    # around (e.g. -1 -> num_classes - 1) and silently corrupt
+    # the confusion matrix.
+    if targets.size > 0 and (
+        targets.min() < 0
+        or targets.max() >= num_classes
+    ):
+
+        raise ValueError(
+            "targets contain values outside "
+            f"[0, {num_classes})"
+        )
+
+    if predictions.size > 0 and (
+        predictions.min() < 0
+        or predictions.max() >= num_classes
+    ):
+
+        raise ValueError(
+            "predictions contain values outside "
+            f"[0, {num_classes}); negative or out-of-range "
+            "indices are not valid labels"
+        )
 
     confusion = np.zeros(
         (num_classes, num_classes),
@@ -241,14 +295,128 @@ def convert_damage_labels(labels):
     )
 
 
+def convert_severity_targets(targets):
+    """Map ground-truth damage labels into the severity space.
+
+    ``targets`` must already be restricted to damage pixels
+    (classes 2, 3, 4). Minor -> 0, Major -> 1, Destroyed -> 2.
+    """
+
+    targets = np.asarray(targets)
+
+    return targets - 2
+
+
+def convert_severity_predictions(predictions):
+    """Map five-class predictions into the severity space.
+
+    Damage predictions map to Minor (0), Major (1) and
+    Destroyed (2). Background (0) and No Damage (1) predictions
+    are not valid severity labels; they map to the dedicated
+    "Missed Damage" category (3) and are never counted as a real
+    severity class. This avoids negative indices, which numpy
+    would otherwise wrap around during confusion-matrix indexing.
+    """
+
+    predictions = np.asarray(predictions)
+
+    severity = np.full(
+        predictions.shape,
+        SEVERITY_MISSED_ID,
+        dtype=np.int64
+    )
+
+    damage_mask = predictions >= 2
+
+    severity[damage_mask] = (
+        predictions[damage_mask] - 2
+    )
+
+    return severity
+
+
+def compute_severity_metrics(targets, predictions):
+    """Compute severity metrics over damaged ground-truth pixels.
+
+    Only pixels whose ground truth is a damage class (>= 2) are
+    evaluated. Ground-truth severity is mapped to
+    Minor/Major/Destroyed (0/1/2); background and no-damage
+    predictions are mapped to "Missed Damage" (3).
+
+    Returns ``(metrics_dataframe, confusion_matrix)`` where the
+    confusion matrix is oriented as ``[actual, predicted]``.
+    """
+
+    targets = np.asarray(targets)
+    predictions = np.asarray(predictions)
+
+    severity_mask = targets >= 2
+
+    severity_targets = convert_severity_targets(
+        targets[severity_mask]
+    )
+
+    severity_predictions = convert_severity_predictions(
+        predictions[severity_mask]
+    )
+
+    severity_metrics, severity_confusion = (
+        calculate_metrics(
+            severity_targets,
+            severity_predictions,
+            SEVERITY_NUM_CLASSES
+        )
+    )
+
+    severity_metrics["class_name"] = (
+        SEVERITY_CLASS_NAMES
+    )
+
+    return (
+        severity_metrics,
+        severity_confusion
+    )
+
+
+# ============================================================
+# CLI
+# ============================================================
+
+def parse_args(argv=None):
+
+    parser = argparse.ArgumentParser(
+        description=(
+            "Hierarchical damage analysis with corrected "
+            "severity metrics."
+        )
+    )
+
+    parser.add_argument(
+        "--output-dir",
+        default=DEFAULT_OUTPUT_DIR,
+        help=(
+            "Directory for generated outputs. Defaults to a "
+            "new, clearly named directory so the original "
+            "outputs/hierarchical_analysis outputs (with the "
+            "buggy severity metrics) are never overwritten."
+        )
+    )
+
+    return parser.parse_args(argv)
+
+
 # ============================================================
 # MAIN
 # ============================================================
 
 def main():
 
+    args = parse_args()
+
+    output_dir = args.output_dir
+
     os.makedirs(
-        OUTPUT_DIR,
+        output_dir,
         exist_ok=True
     )
 
@@ -260,6 +428,7 @@ def main():
     print("Device    :", DEVICE)
     print("Checkpoint:", CHECKPOINT_PATH)
     print("Validation:", VAL_CSV)
+    print("Output dir:", output_dir)
 
     # --------------------------------------------------------
     # DATASET
@@ -509,63 +678,12 @@ def main():
     print("LEVEL 3 — DAMAGE SEVERITY")
     print("=" * 75)
 
-    severity_mask = (
-        targets >= 2
-    )
-
-    severity_targets_original = (
-        targets[severity_mask]
-    )
-
-    severity_predictions_original = (
-        predictions[severity_mask]
-    )
-
-    # Convert:
-    # Minor     = 0
-    # Major     = 1
-    # Destroyed = 2
-
-    severity_targets = (
-        severity_targets_original - 2
-    )
-
-    severity_predictions = (
-        severity_predictions_original - 2
-    )
-
-    # Predictions that are Background or No Damage
-    # cannot be treated as valid severity classes.
-    #
-    # Therefore clamp them to a special handling class.
-    #
-    # We create a 4-class analysis:
-    #
-    # 0 Minor
-    # 1 Major
-    # 2 Destroyed
-    # 3 Predicted No-Damage/Background
-
-    severity_predictions = np.where(
-        severity_predictions_original < 0,
-        3,
-        severity_predictions
-    )
-
     severity_metrics, severity_confusion = (
-        calculate_metrics(
-            severity_targets,
-            severity_predictions,
-            4
+        compute_severity_metrics(
+            targets,
+            predictions
         )
     )
-
-    severity_metrics["class_name"] = [
-        "Minor",
-        "Major",
-        "Destroyed",
-        "Missed Damage"
-    ]
 
     print()
 
@@ -589,7 +707,7 @@ def main():
 
     building_metrics.to_csv(
         os.path.join(
-            OUTPUT_DIR,
+            output_dir,
             "building_metrics.csv"
         ),
         index=False
@@ -597,7 +715,7 @@ def main():
 
     damage_metrics.to_csv(
         os.path.join(
-            OUTPUT_DIR,
+            output_dir,
             "damage_detection_metrics.csv"
         ),
         index=False
@@ -605,7 +723,7 @@ def main():
 
     severity_metrics.to_csv(
         os.path.join(
-            OUTPUT_DIR,
+            output_dir,
             "severity_metrics.csv"
         ),
         index=False
@@ -623,7 +741,7 @@ def main():
         ]
     ).to_csv(
         os.path.join(
-            OUTPUT_DIR,
+            output_dir,
             "building_confusion_matrix.csv"
         )
     )
@@ -640,7 +758,7 @@ def main():
         ]
     ).to_csv(
         os.path.join(
-            OUTPUT_DIR,
+            output_dir,
             "damage_confusion_matrix.csv"
         )
     )
@@ -661,7 +779,7 @@ def main():
         ]
     ).to_csv(
         os.path.join(
-            OUTPUT_DIR,
+            output_dir,
             "severity_confusion_matrix.csv"
         )
     )
@@ -677,7 +795,7 @@ def main():
 
     print()
     print("Saved to:")
-    print(OUTPUT_DIR)
+    print(output_dir)
 
 
 if __name__ == "__main__":
